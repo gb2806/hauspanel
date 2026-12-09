@@ -50,6 +50,7 @@ import { maybeXmasIntro } from "./lib/christmas.js";
 import { loadPrefs } from "./lib/userprefs.js";
 import { STYLES, loadFont } from "./lib/styles.js";
 import { ruledHass, ruleOff, adminRules } from "./lib/rules.js";
+import { cardsView, cardsGroups } from "./lib/cards.js";
 import { watchRestart, LIVE } from "./lib/restart.js";
 
 const BUILT_IN_TABS = {
@@ -736,7 +737,8 @@ class HausPanelElement extends HTMLElement {
     if (tab.startsWith("page:")) {
       const p = this.settings.s.pages.find((x) => `page:${x.id}` === tab);
       if (p) {
-        return { groups: [{ container: tab, title: p.title, items: [], emptyText: t("empty_page") }], top: null, title: p.title, label: t("own_page") };
+        const groups = [{ container: tab, title: p.title, items: [], emptyText: t("empty_page") }];
+        return { groups: cardsGroups(this, tab, p, groups), top: cardsView(this, p), title: p.title, label: t("own_page") };
       }
     }
     return null;
