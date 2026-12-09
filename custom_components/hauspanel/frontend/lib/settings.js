@@ -23,6 +23,7 @@ import { batteryKey, batteryName, socSensors, deviceSoc } from "./battery.js";
 import { meterSensors, deviceName, houseAppliances } from "./usage.js";
 import { doorbells, bellCameras, openers, bellEnabled, bellCamera, bellOpener, ringNow } from "./doorbell.js";
 import { SAVER_MINUTES, saverLayout } from "./screensaver.js";
+import { cardsLabel, openCardsEditor } from "./cards.js";
 import { PHOTO_EVERY, PHOTO_ORDERS, photoEvery, openPhotoPicker, photoPairsOn } from "./photos.js";
 import { camModes, NIGHT_ENTITY_DOMAINS } from "./nightview.js";
 import { controlDevices } from "./camera.js";
@@ -1395,6 +1396,7 @@ export function openSettings(ctx) {
       pages.append(h("div", { class: "hp-set-row" },
         h("div", { class: "hp-set-label" }, h("span", {}, icon(p.icon), " ", p.title)),
         h("div", { class: "hp-row-btns" },
+          h("button", { class: "hp-round ghost", "aria-label": cardsLabel(ctx), title: cardsLabel(ctx), onclick: () => openCardsEditor(ctx, p, S, draw) }, icon(p.cardsText ? "mdi:card-text" : "mdi:card-text-outline")),
           h("button", { class: "hp-round ghost", "aria-label": t("page_icon"), onclick: () => pickPageIcon(p) }, icon(p.icon)),
           h("button", { class: "hp-round ghost", "aria-label": t("rename"), onclick: async () => {
             const v = await ctx.prompt(t("page_name"), p.title);
