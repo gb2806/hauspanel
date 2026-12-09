@@ -328,6 +328,35 @@ export function parseCards(text, ctx) {
   return list;
 }
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+let helpersLoading = null;
+
+/**
+ * Home Assistant's card helpers. They only exist once its dashboard code has been loaded, which is not
+ * the case when HausPanel is the first thing opened. Then the dashboard code is asked for, the way
+ * other custom cards do it, and the helpers are waited for.
+ */
+function cardHelpers() {
+  helpersLoading ||= (async () => {
+    if (!window.loadCardHelpers) {
+      try {
+        await Promise.race([customElements.whenDefined("partial-panel-resolver"), sleep(5000)]);
+        const resolver = document.createElement("partial-panel-resolver");
+        resolver.hass = { panels: [{ url_path: "hp-tmp", component_name: "lovelace" }] };
+        resolver._updateRoutes?.();
+        await resolver.routerOptions?.routes?.["hp-tmp"]?.load?.();
+      } catch { /* the wait below decides */ }
+      for (let k = 0; k < 40 && !window.loadCardHelpers; k++) await sleep(150);
+    }
+    return window.loadCardHelpers ? window.loadCardHelpers() : null;
+  })().then((helpers) => {
+    if (!helpers) helpersLoading = null; // try again on the next draw
+    return helpers;
+  });
+  return helpersLoading;
+}
+
 const errBox = (text) => h("div", { class: "hp-lc-err" }, icon("mdi:alert-circle-outline"), " ", text);
 
 // ---------------------------------------------------------------------------------------------
@@ -350,7 +379,7 @@ export function cardsView(ctx, page) {
   (async () => {
     let helpers = null;
     try {
-      helpers = await window.loadCardHelpers?.();
+      helpers = await cardHelpers();
     } catch { /* handled below */ }
     // Wrappers first, in order: the cards load one after the other and must not swap places.
     const wraps = list.map((cfg) => {
