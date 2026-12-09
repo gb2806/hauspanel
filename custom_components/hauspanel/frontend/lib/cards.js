@@ -24,6 +24,14 @@ const TEXT = {
     noHelpers: "Die Kartenhilfen von Home Assistant sind hier nicht verfügbar.",
     cardError: "Diese Karte lässt sich nicht anzeigen",
     needType: "Jede Karte braucht eine Zeile „type:“",
+    add: "Karte hinzufügen",
+    edit: "Karte bearbeiten",
+    remove: "Karte entfernen",
+    up: "Nach vorn",
+    down: "Nach hinten",
+    removeQ: "Diese Karte von der Seite entfernen?",
+    oneTitle: "Karte",
+    oneSub: "Die Karte als YAML oder JSON, so wie im Code-Editor von Home Assistant. Mehrere Karten als Liste gehen auch.",
   },
   en: {
     title: "Cards on this page",
@@ -37,6 +45,14 @@ const TEXT = {
     noHelpers: "Home Assistant's card helpers are not available here.",
     cardError: "This card can't be shown",
     needType: "Every card needs a \"type:\" line",
+    add: "Add card",
+    edit: "Edit card",
+    remove: "Remove card",
+    up: "Move earlier",
+    down: "Move later",
+    removeQ: "Remove this card from the page?",
+    oneTitle: "Card",
+    oneSub: "The card as YAML or JSON, as in Home Assistant's code editor. A list of several cards works too.",
   },
 };
 const tx = (ctx, k) => {
@@ -54,18 +70,32 @@ const EXAMPLE = `- type: markdown
     columns: full`;
 
 const CSS = `
-.hp-lc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 14px; margin: 0 0 14px; align-items: start; }
+.hp-lc-root { container-type: inline-size; }
+.hp-lc-grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 14px; margin: 0 0 14px; align-items: start; }
+.hp-lc-grid:empty { display: none; }
+/* Three cards in a row on a wide screen, two on a middle one, one on a narrow one; "columns" (1 to 12) or "full" in grid_options set it by hand. */
+.hp-lc { position: relative; display: flex; flex-direction: column; gap: 14px; grid-column: span var(--hp-span, 4); }
+@container (max-width: 900px) { .hp-lc { grid-column: span var(--hp-span-m, 6); } }
+@container (max-width: 560px) { .hp-lc { grid-column: 1 / -1; } }
+.hp-lc > * { min-width: 0; }
 .hp-lc { --hp-pop: var(--hp-sheet, #1e1a1f); }
 .hp-root.light-bg .hp-lc { --hp-pop: #fbf7f4; }
 /* The card itself is glass like the tiles. Windows a card opens (more info, details) get a solid colour:
    the glass is almost see-through, and the cards behind would shine through. */
-.hp-lc { min-width: 0; --ha-card-background: var(--hp-glass); --card-background-color: var(--hp-pop);
+.hp-lc { --ha-card-background: var(--hp-glass); --card-background-color: var(--hp-pop);
   --ha-dialog-surface-background: var(--hp-pop); --mdc-theme-surface: var(--hp-pop);
   --primary-background-color: var(--hp-pop); --secondary-background-color: var(--hp-pop);
   --ha-card-border-radius: var(--hp-radius, 18px); --ha-card-border-width: 1px; --ha-card-border-color: var(--hp-border);
   --primary-text-color: var(--hp-text); --secondary-text-color: var(--hp-sub); --ha-card-box-shadow: none; }
-.hp-lc.full { grid-column: 1 / -1; }
 .hp-lc-err { padding: 12px 14px; border-radius: var(--hp-radius, 18px); border: 1px dashed var(--hp-border); color: var(--hp-sub); font-size: 13px; }
+/* Edit mode: a bar on every card; the card itself does not react to taps. */
+.hp-lc-bar { display: none; position: absolute; top: 6px; right: 6px; z-index: 5; gap: 2px; padding: 3px; border-radius: 999px;
+  background: var(--hp-sheet, #1e1a1f); border: 1px solid var(--hp-border); color: #f7efe9; }
+.editing .hp-lc-bar { display: flex; }
+.hp-lc-bar .hp-round { width: 34px; height: 34px; }
+.hp-lc-bar .hp-round[disabled] { opacity: .3; }
+.editing .hp-lc { min-height: 56px; outline: 1.5px dashed var(--hp-border); outline-offset: 3px; border-radius: var(--hp-radius, 18px); }
+.editing .hp-lc > :not(.hp-lc-bar) { pointer-events: none; }
 .hp-lc-text { width: 100%; min-height: 260px; resize: vertical; box-sizing: border-box; border-radius: 12px; border: 1px solid var(--hp-border);
   background: rgba(255,255,255,.06); color: var(--hp-text); padding: 12px 14px; font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   outline: none; user-select: text; -webkit-user-select: text; white-space: pre; tab-size: 2; }
@@ -334,6 +364,63 @@ export function parseCards(text, ctx) {
   return list;
 }
 
+/** One card (or one wrapper with a `cards:` list) of text, as it is stored. JSON is kept on one line. */
+const oneLine = (v) => JSON.stringify(v);
+
+/**
+ * The stored text as one text per card. A YAML list is cut at its top-level dashes, so each card keeps its
+ * own comments and layout; a JSON list is cut into its cards; anything else is one card.
+ */
+export function splitCards(text) {
+  const src = String(text || "").replace(/\t/g, "  ").replace(/\r\n?/g, "\n");
+  if (!src.trim()) return [];
+  if (/^\s*[[{]/.test(src)) {
+    try {
+      const data = JSON.parse(src);
+      if (Array.isArray(data)) return data.map(oneLine);
+      if (data && typeof data === "object") return [oneLine(data)];
+    } catch { /* it is YAML in flow style: handled as text below */ }
+  }
+  const lines = src.split("\n");
+  const first = lines.find((l) => /\S/.test(l) && !/^\s*#/.test(l));
+  if (!first || !/^-(\s|$)/.test(first)) return [src.trim()];
+  const out = [];
+  let cur = null;
+  let pre = []; // comments and blank lines before the next dash go with that card
+  for (const line of lines) {
+    if (/^-(\s|$)/.test(line)) {
+      if (cur) out.push(cur);
+      cur = [...pre, line];
+      pre = [];
+    } else if (cur && (/^\s/.test(line))) {
+      // belongs to the current card (indented or blank inside it)
+      cur.push(line);
+    } else if (!/\S/.test(line) || /^\s*#/.test(line)) {
+      if (cur) cur.push(line);
+      else pre.push(line);
+    } else {
+      cur?.push(line);
+    }
+  }
+  if (cur) out.push(cur);
+  return out.map((chunk) => {
+    const k = chunk.findIndex((l) => /^-(\s|$)/.test(l));
+    const m = /^-(\s*)/.exec(chunk[k]);
+    const col = m[1].length ? 1 + m[1].length : 2;
+    const body = chunk.map((l, j) => {
+      if (j < k) return l.replace(/^#\s?/, "# ");
+      if (j === k) return l.slice(Math.min(col, l.length));
+      return l.slice(0, col).trim() === "" ? l.slice(col) : l;
+    });
+    return body.join("\n").trim();
+  }).filter(Boolean);
+}
+
+/** The reverse of splitCards: the texts of all cards as one YAML list. */
+export function joinCards(items) {
+  return items.map((text) => text.split("\n").map((l, k) => (k === 0 ? `- ${l}` : /\S/.test(l) ? `  ${l}` : l)).join("\n")).join("\n");
+}
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 let helpersLoading = null;
@@ -369,50 +456,82 @@ const errBox = (text) => h("div", { class: "hp-lc-err" }, icon("mdi:alert-circle
 // On the page
 // ---------------------------------------------------------------------------------------------
 
-/** The cards of an own page, built with Home Assistant's card helpers; null when the page has none. */
-export function cardsView(ctx, page) {
-  if (!page?.cardsText?.trim()) return null;
-  const box = h("div", { class: "hp-lc-grid" }, h("style", {}, CSS));
-  let list;
-  try {
-    list = parseCards(page.cardsText, ctx);
-  } catch (e) {
-    box.append(errBox(`${tx(ctx, "error")}: ${e.message}${e.line ? ` (${tx(ctx, "line")} ${e.line})` : ""}`));
-    return box;
+/** The width of a card in the 12 column grid: "full" or a number in grid_options.columns, else the automatic one. */
+function spanOf(configs) {
+  for (const c of configs) {
+    const col = c?.grid_options?.columns;
+    if (col === "full") return 12;
+    if (Number.isFinite(Number(col)) && Number(col) >= 1) return Math.min(12, Math.round(Number(col)));
   }
+  return null;
+}
+
+const cardsOf = (page) => splitCards(page?.cardsText);
+
+/** The cards of an own page, built with Home Assistant's card helpers. In edit mode: with their buttons and "Add card". */
+export function cardsView(ctx, page) {
+  const items = cardsOf(page);
+  if (!items.length && !ctx.editing) return null;
+  const root = h("div", { class: "hp-lc-root" }, h("style", {}));
+  root.firstChild.textContent = CSS;
+  const grid = h("div", { class: "hp-lc-grid" });
+  root.append(grid);
   const els = [];
   const hassNow = () => ctx._hass || ctx.hass;
-  (async () => {
-    let helpers = null;
+  const jobs = [];
+
+  items.forEach((text, k) => {
+    const wrap = h("div", { class: "hp-lc" });
+    grid.append(wrap);
+    let configs = [];
     try {
-      helpers = await cardHelpers();
-    } catch { /* handled below */ }
-    // Wrappers first, in order: the cards load one after the other and must not swap places.
-    const wraps = list.map((cfg) => {
-      const w = h("div", { class: `hp-lc${cfg.grid_options?.columns === "full" ? " full" : ""}` });
-      box.append(w);
-      return w;
-    });
-    if (!helpers) {
-      wraps[0]?.append(errBox(tx(ctx, "noHelpers")));
-      return;
+      configs = parseCards(text, ctx);
+    } catch (e) {
+      wrap.append(errBox(`${tx(ctx, "error")}: ${e.message}${e.line ? ` (${tx(ctx, "line")} ${e.line})` : ""}`));
     }
-    for (let k = 0; k < list.length; k++) {
+    const span = spanOf(configs);
+    if (span) {
+      wrap.style.setProperty("--hp-span", String(span));
+      wrap.style.setProperty("--hp-span-m", String(span));
+    }
+    if (ctx.editing) wrap.append(cardBar(ctx, page, items, k));
+    if (configs.length) jobs.push({ wrap, configs });
+  });
+
+  if (ctx.editing) {
+    root.append(h("div", { class: "hp-edit-tools" },
+      h("button", { class: "hp-chip", onclick: () => openCardEditor(ctx, page, null) }, icon("mdi:plus"), tx(ctx, "add"))));
+  }
+
+  if (jobs.length) {
+    (async () => {
+      let helpers = null;
       try {
-        const el = await helpers.createCardElement(list[k]);
-        el.hass = hassNow();
-        wraps[k].append(el);
-        els.push(el);
-      } catch (e) {
-        wraps[k].append(errBox(`${tx(ctx, "cardError")}: ${e?.message || e}`));
+        helpers = await cardHelpers();
+      } catch { /* handled below */ }
+      for (const { wrap, configs } of jobs) {
+        if (!helpers) {
+          wrap.prepend(errBox(tx(ctx, "noHelpers")));
+          continue;
+        }
+        for (const cfg of configs) {
+          try {
+            const el = await helpers.createCardElement(cfg);
+            el.hass = hassNow();
+            wrap.prepend(el);
+            els.push(el);
+          } catch (e) {
+            wrap.prepend(errBox(`${tx(ctx, "cardError")}: ${e?.message || e}`));
+          }
+        }
       }
-    }
-  })();
-  box.update = (hass) => {
+    })();
+  }
+  root.update = (hass) => {
     for (const el of els) el.hass = hass;
   };
-  ctx.live.push(box);
-  return box;
+  ctx.live.push(root);
+  return root;
 }
 
 /**
@@ -420,32 +539,57 @@ export function cardsView(ctx, page) {
  * here" under them); in edit mode the group stays, so tiles can still be added.
  */
 export function cardsGroups(ctx, container, page, groups) {
-  if (!page?.cardsText?.trim() || ctx.editing) return groups;
+  if (!cardsOf(page).length || ctx.editing) return groups;
   return ctx.settings.cont(container).added?.length ? groups : [];
 }
 
 // ---------------------------------------------------------------------------------------------
-// The window to write them in (Settings → Navigation)
+// Changing the cards
 // ---------------------------------------------------------------------------------------------
 
-export function openCardsEditor(ctx, page, store, onDone) {
-  const sheet = openSheet(ctx, { title: `${tx(ctx, "title")}: ${page.title}`, subtitle: tx(ctx, "sub") });
-  const field = h("textarea", { class: "hp-lc-text", spellcheck: false, placeholder: EXAMPLE }, page.cardsText || "");
-  const msg = h("div", { class: "hp-lc-msg" });
-  const save = (text) => {
-    store.update((s) => {
-      const p = s.pages.find((x) => x.id === page.id);
-      if (!p) return;
-      if (text.trim()) p.cardsText = text;
-      else delete p.cardsText;
-    });
-    sheet.close();
-    ctx.rerender?.();
-    onDone?.();
+/** Stores the cards of a page (one text per card). */
+function save(ctx, page, items) {
+  ctx.settings.update((s) => {
+    const p = s.pages.find((x) => x.id === page.id);
+    if (!p) return;
+    if (items.length) p.cardsText = joinCards(items);
+    else delete p.cardsText;
+  });
+  ctx.rerender?.();
+}
+
+const current = (ctx, page) => ctx.settings.s.pages.find((x) => x.id === page.id) || page;
+
+function cardBar(ctx, page, items, k) {
+  const move = (to) => {
+    const list = cardsOf(current(ctx, page));
+    [list[k], list[to]] = [list[to], list[k]];
+    save(ctx, page, list);
   };
+  const btn = (name, label, onclick, disabled) => h("button", { class: "hp-round ghost", "aria-label": label, title: label, disabled, onclick }, icon(name));
+  return h("div", { class: "hp-lc-bar" },
+    btn("mdi:arrow-left", tx(ctx, "up"), () => move(k - 1), k === 0),
+    btn("mdi:arrow-right", tx(ctx, "down"), () => move(k + 1), k === items.length - 1),
+    btn("mdi:pencil", tx(ctx, "edit"), () => openCardEditor(ctx, page, k)),
+    btn("mdi:delete-outline", tx(ctx, "remove"), () => ctx.confirm({
+      title: tx(ctx, "remove"), text: tx(ctx, "removeQ"), ok: tx(ctx, "remove"), danger: true,
+      onOk: () => {
+        const list = cardsOf(current(ctx, page));
+        list.splice(k, 1);
+        save(ctx, page, list);
+      },
+    })));
+}
+
+/** The window to write a card in. `index` null adds one; a text with several cards becomes several. */
+function editorSheet(ctx, { title, subtitle, text, onSave, onClear }) {
+  const sheet = openSheet(ctx, { title, subtitle });
+  const field = h("textarea", { class: "hp-lc-text", spellcheck: false, placeholder: EXAMPLE });
+  field.value = text;
+  const msg = h("div", { class: "hp-lc-msg" });
   const check = () => {
     try {
-      parseCards(field.value, ctx);
+      if (field.value.trim()) parseCards(field.value, ctx);
     } catch (e) {
       msg.textContent = `${tx(ctx, "error")}: ${e.message}${e.line ? ` (${tx(ctx, "line")} ${e.line})` : ""}`;
       return false;
@@ -461,13 +605,46 @@ export function openCardsEditor(ctx, page, store, onDone) {
     field.setRangeText("  ", a, b, "end");
   });
   sheet.body.append(
-    h("style", {}, CSS),
+    h("style", {}),
     field,
     msg,
     h("div", { class: "hp-sheet-actions" },
-      page.cardsText ? h("button", { class: "hp-btn ghost danger", onclick: () => save("") }, tx(ctx, "clear")) : null,
+      onClear ? h("button", { class: "hp-btn ghost danger", onclick: () => { sheet.close(); onClear(); } }, tx(ctx, "clear")) : null,
       h("button", { class: "hp-btn ghost", onclick: () => sheet.close() }, tx(ctx, "cancel")),
-      h("button", { class: "hp-btn primary", onclick: () => { if (check()) save(field.value); } }, tx(ctx, "save"))));
+      h("button", { class: "hp-btn primary", onclick: () => { if (check()) { sheet.close(); onSave(field.value); } } }, tx(ctx, "save"))));
+  sheet.body.firstChild.textContent = CSS;
   setTimeout(() => field.focus(), 60);
   return sheet;
+}
+
+/** Add a card (index null) or edit the one at `index`, from the buttons on the page. */
+export function openCardEditor(ctx, page, index) {
+  const list = cardsOf(current(ctx, page));
+  return editorSheet(ctx, {
+    title: tx(ctx, index === null ? "add" : "edit"),
+    subtitle: tx(ctx, "oneSub"),
+    text: index === null ? "" : list[index] || "",
+    onSave: (text) => {
+      const now = cardsOf(current(ctx, page));
+      const parts = splitCards(text);
+      if (index === null) now.push(...parts);
+      else now.splice(index, 1, ...parts);
+      save(ctx, page, now);
+    },
+  });
+}
+
+/** Settings → Navigation: all cards of the page as one text. */
+export function openCardsEditor(ctx, page, store, onDone) {
+  const list = cardsOf(current(ctx, page));
+  return editorSheet(ctx, {
+    title: `${tx(ctx, "title")}: ${page.title}`,
+    subtitle: tx(ctx, "sub"),
+    text: joinCards(list),
+    onSave: (text) => {
+      save(ctx, page, splitCards(text));
+      onDone?.();
+    },
+    onClear: list.length ? () => { save(ctx, page, []); onDone?.(); } : null,
+  });
 }
