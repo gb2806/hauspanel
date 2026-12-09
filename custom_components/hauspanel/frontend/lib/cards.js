@@ -55,7 +55,13 @@ const EXAMPLE = `- type: markdown
 
 const CSS = `
 .hp-lc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 14px; margin: 0 0 14px; align-items: start; }
-.hp-lc { min-width: 0; --ha-card-background: var(--hp-glass); --card-background-color: var(--hp-glass);
+.hp-lc { --hp-pop: var(--hp-sheet, #1e1a1f); }
+.hp-root.light-bg .hp-lc { --hp-pop: #fbf7f4; }
+/* The card itself is glass like the tiles. Windows a card opens (more info, details) get a solid colour:
+   the glass is almost see-through, and the cards behind would shine through. */
+.hp-lc { min-width: 0; --ha-card-background: var(--hp-glass); --card-background-color: var(--hp-pop);
+  --ha-dialog-surface-background: var(--hp-pop); --mdc-theme-surface: var(--hp-pop);
+  --primary-background-color: var(--hp-pop); --secondary-background-color: var(--hp-pop);
   --ha-card-border-radius: var(--hp-radius, 18px); --ha-card-border-width: 1px; --ha-card-border-color: var(--hp-border);
   --primary-text-color: var(--hp-text); --secondary-text-color: var(--hp-sub); --ha-card-box-shadow: none; }
 .hp-lc.full { grid-column: 1 / -1; }
