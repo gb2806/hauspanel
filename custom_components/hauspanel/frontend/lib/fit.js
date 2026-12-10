@@ -406,10 +406,8 @@ export function fitToScreen(main, { editing = false, size = "auto", height = "no
   const W = grid.clientWidth;
   const H = spaceFor(scroller, grid);
   const items = gridItems(grid);
-  // A separator row is as high as its content, a card among them as high as the card: use the mean of them all.
-  const seps = [...grid.querySelectorAll(":scope > .hp-sep")];
-  const sepH = seps.length ? seps.reduce((sum, el) => sum + el.getBoundingClientRect().height, 0) / seps.length : 0;
-  const best = planTiles(items, W, H, { gap, cols: n, sepH, even: grid.classList.contains("hp-favgrid") });
+  const sep = grid.querySelector(":scope > .hp-sep");
+  const best = planTiles(items, W, H, { gap, cols: n, sepH: sep ? sep.getBoundingClientRect().height : 0, even: grid.classList.contains("hp-favgrid") });
   if (!best) return;
 
   grid.style.gridTemplateColumns = `repeat(${best.c}, minmax(0, 1fr))`;

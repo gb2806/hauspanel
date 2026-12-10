@@ -44,7 +44,6 @@ import { hasParcels, incomingParcels, deliveredParcels, parcelChipText, openParc
 import { switchLights } from "./switching.js";
 import { gridRate } from "./energy.js";
 import { modeIds, modesSummary, modesText, openModes } from "./modes.js";
-import { isCardKey, isRowKey, cardTile, cardExists, cardAddChip } from "./cards.js";
 
 export const LAYOUTS = [
   { id: "grid", icon: "mdi:view-grid-outline" },
@@ -729,9 +728,9 @@ export function overview(ctx, { container = "home", own = false, onAdd = null } 
     if (/^(app|prn|car|pol|bel|hpu|net|bby|wbx):/.test(k)) return !!ctx.hass.devices?.[k.slice(4)];
     return k.startsWith("sep:") || !!ctx.hass.states[k];
   };
-  const { items, hidden } = ctx.settings.arrange(container, auto, cardExists(ctx, container, valid));
+  const { items, hidden } = ctx.settings.arrange(container, auto, valid);
   // With a separator, tiles stay below it: no filling of gaps above (#132).
-  const grid = h("div", { class: `hp-overview ${items.some(isRowKey) ? "has-sep" : ""}`, dataset: { container } });
+  const grid = h("div", { class: `hp-overview ${items.some((k) => k.startsWith("sep:")) ? "has-sep" : ""}`, dataset: { container } });
   watchSepRows(grid);
   for (const key of items) {
     let el = null;
@@ -744,7 +743,6 @@ export function overview(ctx, { container = "home", own = false, onAdd = null } 
     else if (key === "card:media") el = mediaCard(ctx, container);
     else if (key === "card:today") el = todayCardEl(ctx, container);
     else if (key.startsWith("sep:")) el = createSeparator(ctx, container, key, ctx.settings.sepTitle(container, key));
-    else if (isCardKey(key)) { el = cardTile(ctx, container, key); ctx.live.push(el); }
     else if (isLinkKey(key)) el = linkTile(ctx, key, { container });
     else if (isTodoKey(key)) el = todoCard(ctx, key, { container, minus: editMinus(ctx, container, key) });
     else if (key === MEALS_KEY) { el = mealsCard(ctx, { container, minus: editMinus(ctx, container, key) }); ctx.live.push(el); }
@@ -755,7 +753,7 @@ export function overview(ctx, { container = "home", own = false, onAdd = null } 
       el = createTile(ctx, key, { size: own ? 1 : ctx.settings.size(key), container });
       ctx.live.push(el);
     }
-    if (el && own && !isRowKey(key)) favSize(ctx, el, key);
+    if (el && own && !key.startsWith("sep:")) favSize(ctx, el, key);
     else if (el && (key.startsWith("room:") || key.startsWith("card:"))) applyCardSize(ctx, el, key);
     if (el) grid.append(el);
   }
@@ -769,7 +767,6 @@ export function overview(ctx, { container = "home", own = false, onAdd = null } 
       const title = await ctx.prompt(t("separator_title"), "");
       if (title !== null) ctx.settings.addSeparator(container, title, items);
     } }, icon("mdi:minus"), t("separator")),
-    cardAddChip(ctx, container, items),
     hidden.length ? h("button", { class: "hp-chip", onclick: () => ctx.openHidden(container, hidden, t("tab_home")) }, icon("mdi:eye-off-outline"), t("hidden_n", { n: hidden.length })) : null);
   if (own && !items.length && !ctx.editing) {
     const start = h("button", { class: "hp-chip", onclick: () => onAdd?.() }, icon("mdi:plus"), t("fav_add"));
@@ -1361,7 +1358,7 @@ export const roomSort = (ctx) => (keys) => keys
 
 /** Tiles of one container, sortable in edit mode. */
 export function itemsBox(ctx, g, variant) {
-  const arranged = ctx.settings.arrange(g.container, g.items, cardExists(ctx, g.container, exists(ctx)), g.sort || null);
+  const arranged = ctx.settings.arrange(g.container, g.items, exists(ctx), g.sort || null);
   const hidden = arranged.hidden;
   // Sockets that belong to a machine tile stay inside it, unless added to this container by hand.
   const added = new Set(ctx.settings.cont(g.container).added || []);
@@ -1375,12 +1372,11 @@ export function itemsBox(ctx, g, variant) {
   }
   const expand = (keys) => keys.flatMap((k) => (k === gkey ? grouped : [k]));
   const custom = !!g.sort && !!(ctx.settings.cont(g.container).order || []).length;
-  const box = h("div", { class: `hp-items ${variant} ${items.some(isRowKey) ? "has-sep" : ""}`, dataset: { container: g.container } });
+  const box = h("div", { class: `hp-items ${variant} ${items.some((k) => k.startsWith("sep:")) ? "has-sep" : ""}`, dataset: { container: g.container } });
   watchSepRows(box);
   for (const key of items) {
     let el;
     if (key.startsWith("sep:")) el = createSeparator(ctx, g.container, key, ctx.settings.sepTitle(g.container, key));
-    else if (isCardKey(key)) el = cardTile(ctx, g.container, key);
     else if (isLinkKey(key)) el = linkTile(ctx, key, { container: g.container, variant: variant === "list" ? "row" : "tile" });
     else if (isTodoKey(key)) el = todoCard(ctx, key, { container: g.container, minus: editMinus(ctx, g.container, key) });
     else if (key === MEALS_KEY) { el = mealsCard(ctx, { container: g.container, minus: editMinus(ctx, g.container, key) }); ctx.live.push(el); }
@@ -1409,7 +1405,6 @@ export function itemsBox(ctx, g, variant) {
       const title = await ctx.prompt(t("separator_title"), "");
       if (title !== null) ctx.settings.addSeparator(g.container, title, items);
     } }, icon("mdi:minus"), t("separator")),
-    cardAddChip(ctx, g.container, items),
     hidden.length ? h("button", { class: "hp-chip", onclick: () => ctx.openHidden(g.container, hidden, g.title) }, icon("mdi:eye-off-outline"), t("hidden_n", { n: hidden.length })) : null,
     custom ? h("button", { class: "hp-chip", onclick: () => { ctx.settings.resetOrder(g.container); ctx.toast(t("default_order_done")); } }, icon("mdi:sort"), t("default_order")) : null));
   return wrap;

@@ -1,15 +1,12 @@
-// Lovelace cards on Home, rooms, own pages and the other screens (add-on).
+// Lovelace cards on your own pages, on Home, Rooms and the other screens (add-on).
 //
-// Any Home Assistant card (built-in or custom, like Mushroom or Mini Graph) can be shown. In edit mode there
-// is "Add card" next to "Separator"; the card is written as YAML (or JSON). They are built with Home
+// A screen can show any Home Assistant card (built-in or custom, like Mushroom or Mini Graph) above its
+// tiles. In edit mode every screen has "Add card"; the cards are written as YAML (or JSON). For own pages
+// the same text is in Settings → Navigation → the card icon next to the page. They are built with Home
 // Assistant's own card helpers, so they behave exactly as on a normal dashboard.
 //
-// Where there is a tile grid (Home, a room, an own page) a card is a tile of its own: it takes a whole row
-// like a separator, is dragged like any tile, and devices can sit between cards. On the other screens
-// (Rooms, Media, Energy, Security) the cards stand above the content, with width and order buttons.
-//
-// Kept in one file on purpose: the rest of HausPanel only calls the few functions exported here (see
-// layouts.js, hauspanel.js, settings.js and fit.js), so an update of HausPanel rarely collides.
+// Kept in one file on purpose: the rest of HausPanel only calls cardsView(), cardsGroups(), tabCards()
+// and openCardsEditor() (see hauspanel.js and settings.js), so an update of HausPanel rarely collides.
 import { h, icon } from "./util.js";
 import { openSheet } from "./dialogs.js";
 
@@ -28,7 +25,6 @@ const TEXT = {
     cardError: "Diese Karte lässt sich nicht anzeigen",
     needType: "Jede Karte braucht eine Zeile „type:“",
     add: "Karte hinzufügen",
-    drag: "Zum Verschieben ziehen",
     narrower: "Schmaler",
     wider: "Breiter",
     edit: "Karte bearbeiten",
@@ -52,7 +48,6 @@ const TEXT = {
     cardError: "This card can't be shown",
     needType: "Every card needs a \"type:\" line",
     add: "Add card",
-    drag: "Drag to move",
     narrower: "Narrower",
     wider: "Wider",
     edit: "Edit card",
@@ -109,25 +104,10 @@ const CSS = `
 .hp-lc-bar .hp-round[disabled] { opacity: .3; }
 .editing .hp-lc { min-height: 56px; outline: 1.5px dashed var(--hp-border); outline-offset: 3px; border-radius: var(--hp-radius, 18px); }
 .editing .hp-lc > :not(.hp-lc-bar) { pointer-events: none; }
-.editing .hp-lc-tile { touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
-.editing .hp-lc-tile.dragging { cursor: grabbing; }
 .hp-lc-text { width: 100%; min-height: 260px; resize: vertical; box-sizing: border-box; border-radius: 12px; border: 1px solid var(--hp-border);
   background: rgba(255,255,255,.06); color: var(--hp-text); padding: 12px 14px; font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   outline: none; user-select: text; -webkit-user-select: text; white-space: pre; tab-size: 2; }
 .hp-lc-msg { color: #ff8a80; font-size: 13px; margin-top: 8px; min-height: 1.2em; white-space: pre-wrap; }
-/* A card as a tile of the grid. It wears the "hp-sep" class, so the grid gives it a row of its own
-   (full width, as high as the card) the way it does for a separator; the heading look of a separator is undone here. */
-.hp-lc.hp-lc-tile { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 14px; align-items: stretch; padding: 0; margin: 0;
-  font: inherit; letter-spacing: normal; text-transform: none; color: var(--hp-text); }
-.hp-lc.hp-lc-tile::after { content: none; }
-.hp-items .hp-lc.hp-lc-tile, .hp-overview .hp-lc.hp-lc-tile { align-self: start; }
-.hp-lc-body { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
-.hp-lc-body > * { min-width: 0; }
-.hp-lc.hp-lc-tile, .hp-lc.hp-lc-tile .hp-lc-body { min-width: 0; max-width: 100%; }
-.hp-lc.hp-lc-tile .hp-lc-body { overflow-x: clip; }
-.hp-lc.hp-lc-tile { overflow-x: clip; }
-.hp-lc-grip { display: none; place-items: center; width: 30px; height: 34px; opacity: .7; cursor: grab; }
-.editing .hp-lc-grip { display: grid; }
 `;
 
 // ---------------------------------------------------------------------------------------------
@@ -555,11 +535,6 @@ const cardsOf = (ctx, page) => splitCards(textOf(ctx, page));
 
 /** The cards of a screen, built with Home Assistant's card helpers. In edit mode: with their buttons and "Add card". */
 export function cardsView(ctx, page) {
-  // An own page has the tile grid: its cards are tiles there (the old text moves over).
-  if (!String(page?.id).startsWith("tab:")) {
-    migrateLegacy(ctx, `page:${page?.id}`);
-    return null;
-  }
   const items = cardsOf(ctx, page);
   if (!items.length && !ctx.editing) return null;
   const root = h("div", { class: "hp-lc-root" }, h("style", {}));
@@ -623,9 +598,13 @@ export function cardsView(ctx, page) {
   return root;
 }
 
-/** The tile groups of an own page: its cards are tiles of the group now, so nothing changes (kept for the call in hauspanel.js). */
+/**
+ * The tile groups of an own page. A page that has cards and no tiles shows only the cards (no "nothing
+ * here" under them); in edit mode the group stays, so tiles can still be added.
+ */
 export function cardsGroups(ctx, container, page, groups) {
-  return groups;
+  if (!cardsOf(ctx, page).length || ctx.editing) return groups;
+  return ctx.settings.cont(container).added?.length ? groups : [];
 }
 
 const TAB_CARDS = new Set(["home", "rooms", "media", "energy", "security"]);
@@ -639,253 +618,12 @@ export function tabCards(ctx, view, tab, layout) {
   const sel = ".hp-side-main, .hp-layout";
   const host = view?.matches?.(sel) ? view : view?.querySelector?.(sel);
   if (!host) return view;
-  let box;
-  if (tab === "home") {
-    // With the tile grid the cards are tiles in it. The list and phone layouts have none: show them above.
-    if (view.querySelector(".hp-overview")) return view;
-    migrateLegacy(ctx, "home");
-    const keys = cardKeys(ctx, "home");
-    if (!keys.length) return view;
-    box = h("div", { class: "hp-lc-root" }, h("style", {}), h("div", { class: "hp-lc-grid" }, ...keys.map((k) => {
-      const tile = cardTile(ctx, "home", k);
-      ctx.live.push(tile);
-      return tile;
-    })));
-    box.firstChild.textContent = CSS;
-  } else {
-    box = cardsView(ctx, { id: `tab:${tab}` });
-  }
+  const box = cardsView(ctx, { id: `tab:${tab}` });
   if (!box) return view;
   const title = host.querySelector(":scope > .hp-side-title");
   if (title) title.after(box);
   else host.prepend(box);
   return view;
-}
-
-// ---------------------------------------------------------------------------------------------
-// Cards as tiles (Home, rooms, own pages)
-// ---------------------------------------------------------------------------------------------
-//
-// A card is a key "lc:<id>" in the arrangement of its container (the same list as the devices, kept in
-// containers[...].added and .order), and its text is in settings.cardTiles[id].
-
-export const isCardKey = (k) => String(k).startsWith("lc:");
-/** A key that takes a whole row of the tile grid: a separator or a card. */
-export const isRowKey = (k) => String(k).startsWith("sep:") || isCardKey(k);
-
-const newId = () => Math.random().toString(36).slice(2, 8) + Date.now().toString(36).slice(-4);
-const idOf = (key) => String(key).slice(3);
-const tileText = (ctx, key) => ctx.settings.s.cardTiles?.[idOf(key)] || "";
-/** Where cards can be added by hand: Home, a room, an own page. */
-const CARD_CONTAINERS = /^(home|page:.+|room:.+)$/;
-
-/** The cards of a container, in the order they have there. */
-function cardKeys(ctx, container) {
-  const c = ctx.settings.cont(container);
-  const have = (c.added || []).filter((k) => isCardKey(k) && tileText(ctx, k).trim());
-  const ordered = (c.order || []).filter((k) => have.includes(k));
-  return [...ordered, ...have.filter((k) => !ordered.includes(k))];
-}
-
-// Before the tiles, Home and the own pages kept their cards as one text (cardsText, tabCards.home). It
-// moves into tiles once, to the top where it was shown.
-const legacyText = (ctx, container) => {
-  if (container === "home") return ctx.settings.s.tabCards?.home || "";
-  if (container.startsWith("page:")) return ctx.settings.s.pages.find((p) => `page:${p.id}` === container)?.cardsText || "";
-  return "";
-};
-
-function migrateNow(ctx, container) {
-  const text = legacyText(ctx, container);
-  if (!text.trim()) return;
-  ctx.settings.update((s) => {
-    const keys = splitCards(text).map((part) => {
-      const id = newId();
-      (s.cardTiles ||= {})[id] = part;
-      return `lc:${id}`;
-    });
-    const c = ctx.settings._cont(s, container);
-    c.added.push(...keys);
-    c.order = [...keys, ...c.order];
-    if (container === "home") {
-      delete s.tabCards.home;
-      if (!Object.keys(s.tabCards).length) delete s.tabCards;
-    } else {
-      const p = s.pages.find((x) => `page:${x.id}` === container);
-      if (p) delete p.cardsText;
-    }
-  });
-}
-
-const migrating = new Set();
-/** Not while drawing: changing the settings redraws, so it is done right after. */
-function migrateLegacy(ctx, container) {
-  if (!legacyText(ctx, container).trim() || migrating.has(container)) return;
-  migrating.add(container);
-  queueMicrotask(() => {
-    migrating.delete(container);
-    migrateNow(ctx, container);
-  });
-}
-
-/**
- * The test for arrange() of a container with tiles: cards count as existing (when their text is there),
- * everything else is decided by `base`. Also brings the old card text of the container over.
- */
-export function cardExists(ctx, container, base) {
-  migrateLegacy(ctx, container);
-  return (k) => (isCardKey(k) ? !!tileText(ctx, k).trim() : base(k));
-}
-
-/** New cards (one text each) at the end of the container, behind `items` (the order as shown). */
-function addCards(ctx, container, texts, items) {
-  if (!texts.length) return;
-  ctx.settings.update((s) => {
-    const c = ctx.settings._cont(s, container);
-    const keys = texts.map((text) => {
-      const id = newId();
-      (s.cardTiles ||= {})[id] = text;
-      return `lc:${id}`;
-    });
-    c.added.push(...keys);
-    c.order = [...(items?.length ? items : c.order), ...keys];
-  });
-}
-
-function dropKeys(s, c, keys) {
-  for (const key of keys) {
-    c.added = c.added.filter((k) => k !== key);
-    c.order = c.order.filter((k) => k !== key);
-    delete s.cardTiles?.[idOf(key)];
-  }
-  if (s.cardTiles && !Object.keys(s.cardTiles).length) delete s.cardTiles;
-}
-
-function removeCards(ctx, container, keys) {
-  ctx.settings.update((s) => dropKeys(s, ctx.settings._cont(s, container), keys));
-}
-
-/** A card changed in its window: the text may now hold several cards (they follow it) or none (it goes). */
-function replaceCard(ctx, container, key, texts) {
-  if (!texts.length) {
-    removeCards(ctx, container, [key]);
-    return;
-  }
-  ctx.settings.update((s) => {
-    (s.cardTiles ||= {})[idOf(key)] = texts[0];
-    if (texts.length < 2) return;
-    const c = ctx.settings._cont(s, container);
-    const keys = texts.slice(1).map((text) => {
-      const id = newId();
-      s.cardTiles[id] = text;
-      return `lc:${id}`;
-    });
-    c.added.push(...keys);
-    const at = c.order.indexOf(key);
-    if (at < 0) c.order.push(...keys);
-    else c.order.splice(at + 1, 0, ...keys);
-  });
-}
-
-/** All cards of a container as texts (Settings → Navigation): the first ones take the places of the existing cards. */
-function setCardTexts(ctx, container, texts) {
-  const keys = cardKeys(ctx, container);
-  ctx.settings.update((s) => {
-    const c = ctx.settings._cont(s, container);
-    s.cardTiles ||= {};
-    texts.slice(0, keys.length).forEach((text, i) => { s.cardTiles[idOf(keys[i])] = text; });
-    dropKeys(s, c, keys.slice(texts.length));
-    const extra = texts.slice(keys.length).map((text) => {
-      const id = newId();
-      (s.cardTiles ||= {})[id] = text;
-      return `lc:${id}`;
-    });
-    c.added.push(...extra);
-    c.order = [...c.order, ...extra];
-    if (!Object.keys(s.cardTiles).length) delete s.cardTiles;
-  });
-}
-
-/** "Add card" for the edit tools of a tile grid; null where cards are not offered. */
-export function cardAddChip(ctx, container, items) {
-  if (!CARD_CONTAINERS.test(container)) return null;
-  return h("button", {
-    class: "hp-chip",
-    onclick: () => editorSheet(ctx, {
-      title: tx(ctx, "add"),
-      subtitle: tx(ctx, "oneSub"),
-      text: "",
-      onSave: (text) => addCards(ctx, container, splitCards(text), items),
-    }),
-  }, icon("mdi:plus"), tx(ctx, "add"));
-}
-
-function tileBar(ctx, container, key) {
-  const btn = (name, label, onclick) => h("button", { class: "hp-round ghost", "aria-label": label, title: label, onclick }, icon(name));
-  return h("div", { class: "hp-lc-bar" },
-    h("span", { class: "hp-lc-grip", title: tx(ctx, "drag") }, icon("mdi:drag")),
-    btn("mdi:pencil", tx(ctx, "edit"), () => editorSheet(ctx, {
-      title: tx(ctx, "edit"),
-      subtitle: tx(ctx, "oneSub"),
-      text: tileText(ctx, key),
-      onSave: (text) => replaceCard(ctx, container, key, splitCards(text)),
-    })),
-    btn("mdi:delete-outline", tx(ctx, "remove"), () => ctx.confirm({
-      title: tx(ctx, "remove"), text: tx(ctx, "removeQ"), ok: tx(ctx, "remove"), danger: true,
-      onOk: () => removeCards(ctx, container, [key]),
-    })));
-}
-
-/** One card as an element of the tile grid; draggable like a tile (it has data-key). */
-export function cardTile(ctx, container, key) {
-  const el = h("div", { class: "hp-sep hp-lc hp-lc-tile", dataset: { key } }, h("style", {}));
-  el.firstChild.textContent = CSS;
-  const body = h("div", { class: "hp-lc-body" });
-  el.append(body);
-  const els = [];
-  let configs = [];
-  try {
-    configs = parseCards(tileText(ctx, key), ctx);
-  } catch (e) {
-    body.append(errBox(`${tx(ctx, "error")}: ${e.message}${e.line ? ` (${tx(ctx, "line")} ${e.line})` : ""}`));
-  }
-  if (ctx.editing) el.append(tileBar(ctx, container, key));
-  el.update = (hass) => {
-    for (const c of els) c.hass = hass;
-  };
-  if (configs.length) {
-    (async () => {
-      let helpers = null;
-      try {
-        helpers = await cardHelpers();
-      } catch { /* handled below */ }
-      if (!helpers) body.append(errBox(tx(ctx, "noHelpers")));
-      else {
-        for (const cfg of configs) {
-          try {
-            const card = await helpers.createCardElement(cfg);
-            card.hass = ctx._hass || ctx.hass;
-            body.append(card);
-            els.push(card);
-          } catch (e) {
-            body.append(errBox(`${tx(ctx, "cardError")}: ${e?.message || e}`));
-          }
-        }
-      }
-      ctx._fit?.();
-    })();
-  }
-  // A card that loads late or changes its height moves the rest of the screen: fit the tiles again.
-  if (typeof ResizeObserver !== "undefined") {
-    let last = -1;
-    new ResizeObserver(() => {
-      const hgt = Math.round(el.getBoundingClientRect().height);
-      if (hgt === last) return;
-      last = hgt;
-      ctx._fit?.();
-    }).observe(el);
-  }
-  return el;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -997,17 +735,15 @@ export function openCardEditor(ctx, page, index) {
 
 /** Settings → Navigation: all cards of the page as one text. */
 export function openCardsEditor(ctx, page, store, onDone) {
-  const container = `page:${page.id}`;
-  migrateNow(ctx, container);
-  const texts = cardKeys(ctx, container).map((k) => tileText(ctx, k));
+  const list = cardsOf(ctx, page);
   return editorSheet(ctx, {
     title: `${tx(ctx, "title")}: ${page.title}`,
     subtitle: tx(ctx, "sub"),
-    text: joinCards(texts),
+    text: joinCards(list),
     onSave: (text) => {
-      setCardTexts(ctx, container, splitCards(text));
+      save(ctx, page, splitCards(text));
       onDone?.();
     },
-    onClear: texts.length ? () => { setCardTexts(ctx, container, []); onDone?.(); } : null,
+    onClear: list.length ? () => { save(ctx, page, []); onDone?.(); } : null,
   });
 }
