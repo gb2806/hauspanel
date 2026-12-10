@@ -109,6 +109,8 @@ const CSS = `
 .hp-lc-bar .hp-round[disabled] { opacity: .3; }
 .editing .hp-lc { min-height: 56px; outline: 1.5px dashed var(--hp-border); outline-offset: 3px; border-radius: var(--hp-radius, 18px); }
 .editing .hp-lc > :not(.hp-lc-bar) { pointer-events: none; }
+.editing .hp-lc-tile { touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.editing .hp-lc-tile.dragging { cursor: grabbing; }
 .hp-lc-text { width: 100%; min-height: 260px; resize: vertical; box-sizing: border-box; border-radius: 12px; border: 1px solid var(--hp-border);
   background: rgba(255,255,255,.06); color: var(--hp-text); padding: 12px 14px; font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   outline: none; user-select: text; -webkit-user-select: text; white-space: pre; tab-size: 2; }
