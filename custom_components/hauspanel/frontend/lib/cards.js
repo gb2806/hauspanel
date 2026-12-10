@@ -1,12 +1,12 @@
-// Lovelace cards on your own pages (add-on).
+// Lovelace cards on your own pages, on Home, Rooms and the other screens (add-on).
 //
-// A page of your own can show any Home Assistant card (built-in or custom, like Mushroom or
-// Mini Graph) above its tiles. The cards are written as YAML (or JSON) in Settings → Navigation →
-// the card icon next to the page. They are built with Home Assistant's own card helpers, so they
-// behave exactly as on a normal dashboard.
+// A screen can show any Home Assistant card (built-in or custom, like Mushroom or Mini Graph) above its
+// tiles. In edit mode every screen has "Add card"; the cards are written as YAML (or JSON). For own pages
+// the same text is in Settings → Navigation → the card icon next to the page. They are built with Home
+// Assistant's own card helpers, so they behave exactly as on a normal dashboard.
 //
-// Kept in one file on purpose: the rest of HausPanel only calls cardsView(), cardsGroups() and
-// openCardsEditor() (see hauspanel.js and settings.js), so an update of HausPanel rarely collides.
+// Kept in one file on purpose: the rest of HausPanel only calls cardsView(), cardsGroups(), tabCards()
+// and openCardsEditor() (see hauspanel.js and settings.js), so an update of HausPanel rarely collides.
 import { h, icon } from "./util.js";
 import { openSheet } from "./dialogs.js";
 
@@ -25,6 +25,8 @@ const TEXT = {
     cardError: "Diese Karte lässt sich nicht anzeigen",
     needType: "Jede Karte braucht eine Zeile „type:“",
     add: "Karte hinzufügen",
+    narrower: "Schmaler",
+    wider: "Breiter",
     edit: "Karte bearbeiten",
     remove: "Karte entfernen",
     up: "Nach vorn",
@@ -46,6 +48,8 @@ const TEXT = {
     cardError: "This card can't be shown",
     needType: "Every card needs a \"type:\" line",
     add: "Add card",
+    narrower: "Narrower",
+    wider: "Wider",
     edit: "Edit card",
     remove: "Remove card",
     up: "Move earlier",
@@ -91,8 +95,12 @@ const CSS = `
 /* Edit mode: a bar on every card; the card itself does not react to taps. */
 .hp-lc-bar { display: none; position: absolute; top: 6px; right: 6px; z-index: 5; gap: 2px; padding: 3px; border-radius: 999px;
   background: var(--hp-sheet, #1e1a1f); border: 1px solid var(--hp-border); color: #f7efe9; }
-.editing .hp-lc-bar { display: flex; }
+.editing .hp-lc-bar { display: flex; flex-wrap: wrap; justify-content: flex-end; max-width: calc(100% - 12px); }
 .hp-lc-bar .hp-round { width: 34px; height: 34px; }
+/* Room around the "add card" button, so it neither sticks to the cards above nor to the tiles below. */
+.hp-lc-root > .hp-edit-tools { margin: 22px 0 24px; }
+.editing .hp-lc-grid { margin-bottom: 0; }
+.editing .hp-lc-grid:empty { display: none; }
 .hp-lc-bar .hp-round[disabled] { opacity: .3; }
 .editing .hp-lc { min-height: 56px; outline: 1.5px dashed var(--hp-border); outline-offset: 3px; border-radius: var(--hp-radius, 18px); }
 .editing .hp-lc > :not(.hp-lc-bar) { pointer-events: none; }
@@ -453,10 +461,55 @@ function cardHelpers() {
 const errBox = (text) => h("div", { class: "hp-lc-err" }, icon("mdi:alert-circle-outline"), " ", text);
 
 // ---------------------------------------------------------------------------------------------
+// The width of a card (grid_options.columns in its own text)
+// ---------------------------------------------------------------------------------------------
+
+/** The steps of the width buttons, in twelfths of the row. */
+const WIDTHS = [3, 4, 6, 8, 12];
+
+/** The text of one card with grid_options.columns set to n (the rest of the text stays as it is). */
+export function withColumns(text, n) {
+  const src = String(text || "").trim();
+  if (/^[[{]/.test(src)) {
+    try {
+      const d = JSON.parse(src);
+      if (d && typeof d === "object" && !Array.isArray(d)) {
+        d.grid_options = { ...(d.grid_options || {}), columns: n };
+        return JSON.stringify(d);
+      }
+    } catch { /* YAML in flow style: handled below */ }
+  }
+  const lines = src.split("\n");
+  const at = lines.findIndex((l) => /^grid_options\s*:/.test(l));
+  if (at < 0) return `${src}\ngrid_options:\n  columns: ${n}`;
+  let end = at + 1;
+  while (end < lines.length && (!/\S/.test(lines[end]) || /^\s/.test(lines[end]))) end++;
+  const inline = lines[at].replace(/^grid_options\s*:/, "").trim();
+  if (inline && inline[0] !== "#") {
+    // grid_options: { columns: 6, rows: 2 } on one line
+    let obj = {};
+    try { obj = parseYaml(`x: ${inline}`).x || {}; } catch { obj = {}; }
+    const body = Object.entries({ ...obj, columns: n }).map(([k, v]) => `  ${k}: ${JSON.stringify(v)}`);
+    lines.splice(at, 1, "grid_options:", ...body);
+    return lines.join("\n");
+  }
+  const block = lines.slice(at + 1, end);
+  const ci = block.findIndex((l) => /^\s+columns\s*:/.test(l));
+  if (ci >= 0) {
+    const row = at + 1 + ci;
+    lines[row] = lines[row].replace(/(columns\s*:).*$/, `$1 ${n}`);
+  } else {
+    const ind = (block.find((l) => /\S/.test(l))?.match(/^\s+/) || ["  "])[0];
+    lines.splice(at + 1, 0, `${ind}columns: ${n}`);
+  }
+  return lines.join("\n");
+}
+
+// ---------------------------------------------------------------------------------------------
 // On the page
 // ---------------------------------------------------------------------------------------------
 
-/** The width of a card in the 12 column grid: "full" or a number in grid_options.columns, else the automatic one. */
+/** The width of a card in the 12 column grid: "full" or a number in grid_options.columns, else null (automatic). */
 function spanOf(configs) {
   for (const c of configs) {
     const col = c?.grid_options?.columns;
@@ -466,11 +519,23 @@ function spanOf(configs) {
   return null;
 }
 
-const cardsOf = (page) => splitCards(page?.cardsText);
+/** A card that says nothing about its width: a single one fills the row, two share it, more go three across. */
+const defaultSpan = (n) => (n <= 1 ? 12 : n === 2 ? 6 : 4);
+const defaultSpanMid = (n) => (n <= 1 ? 12 : 6);
 
-/** The cards of an own page, built with Home Assistant's card helpers. In edit mode: with their buttons and "Add card". */
+// Where the cards of a screen are kept: an own page keeps them with itself (cardsText), Home, Rooms and the
+// other screens in settings.tabCards, under the name of the screen. Those are given as { id: "tab:home" }.
+const tabKey = (page) => (String(page?.id).startsWith("tab:") ? String(page.id).slice(4) : null);
+const textOf = (ctx, page) => {
+  const k = tabKey(page);
+  if (k) return ctx.settings.s.tabCards?.[k] || "";
+  return (ctx.settings.s.pages.find((x) => x.id === page.id) || page).cardsText || "";
+};
+const cardsOf = (ctx, page) => splitCards(textOf(ctx, page));
+
+/** The cards of a screen, built with Home Assistant's card helpers. In edit mode: with their buttons and "Add card". */
 export function cardsView(ctx, page) {
-  const items = cardsOf(page);
+  const items = cardsOf(ctx, page);
   if (!items.length && !ctx.editing) return null;
   const root = h("div", { class: "hp-lc-root" }, h("style", {}));
   root.firstChild.textContent = CSS;
@@ -489,12 +554,11 @@ export function cardsView(ctx, page) {
     } catch (e) {
       wrap.append(errBox(`${tx(ctx, "error")}: ${e.message}${e.line ? ` (${tx(ctx, "line")} ${e.line})` : ""}`));
     }
-    const span = spanOf(configs);
-    if (span) {
-      wrap.style.setProperty("--hp-span", String(span));
-      wrap.style.setProperty("--hp-span-m", String(span));
-    }
-    if (ctx.editing) wrap.append(cardBar(ctx, page, items, k));
+    const own = spanOf(configs);
+    const span = own ?? defaultSpan(items.length);
+    wrap.style.setProperty("--hp-span", String(span));
+    wrap.style.setProperty("--hp-span-m", String(own ?? defaultSpanMid(items.length)));
+    if (ctx.editing) wrap.append(cardBar(ctx, page, items, k, span));
     if (configs.length) jobs.push({ wrap, configs });
   });
 
@@ -539,49 +603,84 @@ export function cardsView(ctx, page) {
  * here" under them); in edit mode the group stays, so tiles can still be added.
  */
 export function cardsGroups(ctx, container, page, groups) {
-  if (!cardsOf(page).length || ctx.editing) return groups;
+  if (!cardsOf(ctx, page).length || ctx.editing) return groups;
   return ctx.settings.cont(container).added?.length ? groups : [];
+}
+
+const TAB_CARDS = new Set(["home", "rooms", "media", "energy", "security"]);
+
+/**
+ * Cards on Home, Rooms, Media, Energy and Security: put above the content of the finished view. The Security and
+ * Focus layouts and a single room on a phone have their own arrangement and are left as they are.
+ */
+export function tabCards(ctx, view, tab, layout) {
+  if (!TAB_CARDS.has(tab) || layout === "security" || layout === "focus" || ctx.phoneRoom) return view;
+  const sel = ".hp-side-main, .hp-layout";
+  const host = view?.matches?.(sel) ? view : view?.querySelector?.(sel);
+  if (!host) return view;
+  const box = cardsView(ctx, { id: `tab:${tab}` });
+  if (!box) return view;
+  const title = host.querySelector(":scope > .hp-side-title");
+  if (title) title.after(box);
+  else host.prepend(box);
+  return view;
 }
 
 // ---------------------------------------------------------------------------------------------
 // Changing the cards
 // ---------------------------------------------------------------------------------------------
 
-/** Stores the cards of a page (one text per card). */
+/** Stores the cards of a screen (one text per card). */
 function save(ctx, page, items) {
+  const text = items.length ? joinCards(items) : "";
   ctx.settings.update((s) => {
+    const k = tabKey(page);
+    if (k) {
+      s.tabCards = { ...(s.tabCards || {}) };
+      if (text) s.tabCards[k] = text;
+      else delete s.tabCards[k];
+      if (!Object.keys(s.tabCards).length) delete s.tabCards;
+      return;
+    }
     const p = s.pages.find((x) => x.id === page.id);
     if (!p) return;
-    if (items.length) p.cardsText = joinCards(items);
+    if (text) p.cardsText = text;
     else delete p.cardsText;
   });
   ctx.rerender?.();
 }
 
-const current = (ctx, page) => ctx.settings.s.pages.find((x) => x.id === page.id) || page;
-
-function cardBar(ctx, page, items, k) {
+function cardBar(ctx, page, items, k, span) {
   const move = (to) => {
-    const list = cardsOf(current(ctx, page));
+    const list = cardsOf(ctx, page);
     [list[k], list[to]] = [list[to], list[k]];
+    save(ctx, page, list);
+  };
+  const width = (dir) => {
+    const to = dir < 0 ? [...WIDTHS].reverse().find((w) => w < span) : WIDTHS.find((w) => w > span);
+    if (!to) return;
+    const list = cardsOf(ctx, page);
+    list[k] = withColumns(list[k], to);
     save(ctx, page, list);
   };
   const btn = (name, label, onclick, disabled) => h("button", { class: "hp-round ghost", "aria-label": label, title: label, disabled, onclick }, icon(name));
   return h("div", { class: "hp-lc-bar" },
     btn("mdi:arrow-left", tx(ctx, "up"), () => move(k - 1), k === 0),
     btn("mdi:arrow-right", tx(ctx, "down"), () => move(k + 1), k === items.length - 1),
+    btn("mdi:arrow-collapse-horizontal", tx(ctx, "narrower"), () => width(-1), span <= WIDTHS[0]),
+    btn("mdi:arrow-expand-horizontal", tx(ctx, "wider"), () => width(1), span >= 12),
     btn("mdi:pencil", tx(ctx, "edit"), () => openCardEditor(ctx, page, k)),
     btn("mdi:delete-outline", tx(ctx, "remove"), () => ctx.confirm({
       title: tx(ctx, "remove"), text: tx(ctx, "removeQ"), ok: tx(ctx, "remove"), danger: true,
       onOk: () => {
-        const list = cardsOf(current(ctx, page));
+        const list = cardsOf(ctx, page);
         list.splice(k, 1);
         save(ctx, page, list);
       },
     })));
 }
 
-/** The window to write a card in. `index` null adds one; a text with several cards becomes several. */
+/** The window to write a card in. A text with several cards becomes several. */
 function editorSheet(ctx, { title, subtitle, text, onSave, onClear }) {
   const sheet = openSheet(ctx, { title, subtitle });
   const field = h("textarea", { class: "hp-lc-text", spellcheck: false, placeholder: EXAMPLE });
@@ -617,15 +716,15 @@ function editorSheet(ctx, { title, subtitle, text, onSave, onClear }) {
   return sheet;
 }
 
-/** Add a card (index null) or edit the one at `index`, from the buttons on the page. */
+/** Add a card (index null) or edit the one at `index`, from the buttons on the screen. */
 export function openCardEditor(ctx, page, index) {
-  const list = cardsOf(current(ctx, page));
+  const list = cardsOf(ctx, page);
   return editorSheet(ctx, {
     title: tx(ctx, index === null ? "add" : "edit"),
     subtitle: tx(ctx, "oneSub"),
     text: index === null ? "" : list[index] || "",
     onSave: (text) => {
-      const now = cardsOf(current(ctx, page));
+      const now = cardsOf(ctx, page);
       const parts = splitCards(text);
       if (index === null) now.push(...parts);
       else now.splice(index, 1, ...parts);
@@ -636,7 +735,7 @@ export function openCardEditor(ctx, page, index) {
 
 /** Settings → Navigation: all cards of the page as one text. */
 export function openCardsEditor(ctx, page, store, onDone) {
-  const list = cardsOf(current(ctx, page));
+  const list = cardsOf(ctx, page);
   return editorSheet(ctx, {
     title: `${tx(ctx, "title")}: ${page.title}`,
     subtitle: tx(ctx, "sub"),
