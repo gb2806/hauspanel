@@ -123,6 +123,9 @@ const CSS = `
 .hp-items .hp-lc.hp-lc-tile, .hp-overview .hp-lc.hp-lc-tile { align-self: start; }
 .hp-lc-body { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .hp-lc-body > * { min-width: 0; }
+.hp-lc.hp-lc-tile, .hp-lc.hp-lc-tile .hp-lc-body { min-width: 0; max-width: 100%; }
+.hp-lc.hp-lc-tile .hp-lc-body { overflow-x: clip; }
+.hp-lc.hp-lc-tile { overflow-x: clip; }
 .hp-lc-grip { display: none; place-items: center; width: 30px; height: 34px; opacity: .7; cursor: grab; }
 .editing .hp-lc-grip { display: grid; }
 `;
