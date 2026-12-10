@@ -50,7 +50,7 @@ import { maybeXmasIntro } from "./lib/christmas.js";
 import { loadPrefs } from "./lib/userprefs.js";
 import { STYLES, loadFont } from "./lib/styles.js";
 import { ruledHass, ruleOff, adminRules } from "./lib/rules.js";
-import { cardsView, cardsGroups } from "./lib/cards.js";
+import { cardsView, cardsGroups, tabCards } from "./lib/cards.js";
 import { watchRestart, LIVE } from "./lib/restart.js";
 
 const BUILT_IN_TABS = {
@@ -819,6 +819,7 @@ class HausPanelElement extends HTMLElement {
         view = renderHome(this, layout);
       }
     }
+    view = tabCards(this, view, this.tab, layout);
     this._main.replaceChildren(view);
     // Next to the side status bar the head is 164 px tall whatever stands in it, and the bar is 40.
     // A screen with a slim row of its own gives it up to the band, and its content starts that much
