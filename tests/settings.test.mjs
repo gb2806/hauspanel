@@ -19,9 +19,17 @@ test("hidden kinds: rows on top stay put when another one is switched on (A58)",
   assert.deepEqual(onTop(["A", "B", "C"], ["a", "b", "c"], new Set(["c"])), ["C", "A", "B"]);
 });
 
-test("own pages: a new page takes the first icon no page has yet (A60)", async () => {
+test("own pages: a new page takes the first icon no page has yet (A60, A259)", async () => {
   const { PAGE_ICONS, nextPageIcon } = await import(LIB + "settings.js");
-  assert.ok(PAGE_ICONS.length >= 16 && PAGE_ICONS.length <= 24);
+  // #162 (A259): eight more icons, appended at the end so the order of the old ones stays.
+  const OLD_ICONS = ["mdi:star-outline", "mdi:sofa-outline", "mdi:baby-face-outline", "mdi:tree-outline", "mdi:car", "mdi:flower-outline",
+    "mdi:gamepad-variant-outline", "mdi:briefcase-outline", "mdi:home-outline", "mdi:bed-outline", "mdi:silverware-fork-knife", "mdi:washing-machine",
+    "mdi:garage", "mdi:pool", "mdi:dog", "mdi:cat", "mdi:lightbulb-outline", "mdi:flash-outline", "mdi:solar-power", "mdi:shield-home-outline",
+    "mdi:television", "mdi:music", "mdi:chart-line", "mdi:tools"];
+  assert.deepEqual(PAGE_ICONS.slice(0, OLD_ICONS.length), OLD_ICONS);
+  assert.deepEqual(PAGE_ICONS.slice(OLD_ICONS.length), ["mdi:robot-vacuum", "mdi:robot-mower-outline", "mdi:weather-partly-cloudy",
+    "mdi:thermometer", "mdi:water-outline", "mdi:mailbox-outline", "mdi:printer-3d", "mdi:wrench-outline"]);
+  assert.ok(PAGE_ICONS.length >= 16 && PAGE_ICONS.length <= 32);
   assert.equal(new Set(PAGE_ICONS).size, PAGE_ICONS.length);
   assert.ok(PAGE_ICONS.every((ic) => ic.startsWith("mdi:")));
   assert.equal(nextPageIcon([]), PAGE_ICONS[0]);
@@ -307,4 +315,26 @@ test("A205: no switch in the settings for what you can point at, no signpost to 
   assert.match(setSrc, /\(groups\.system \|\|= \[\]\)\.push\(section\(t\("hints_title"\)/);
   assert.match(setSrc, /\(groups\.system \|\|= \[\]\)\.push\(section\(t\("intg_title"\)/);
   assert.doesNotMatch(setSrc, /groups\.home \|\|= \[\]/);
+});
+
+// #170: the header's calendar and reminders buttons can be switched off one by one; an unset one
+// follows the old "Calendar and reminders" switch, so nobody loses what they had.
+test("A245: header calendar and reminders fall back to the old switch one by one", async () => {
+  const { agendaShown } = await import(LIB + "settings.js");
+  // Old switch off → both buttons off.
+  assert.equal(agendaShown({ agenda: false }, "calendar"), false);
+  assert.equal(agendaShown({ agenda: false }, "reminders"), false);
+  // Old switch on (or no old settings at all, which means the default: on) → both on.
+  assert.equal(agendaShown({ agenda: true }, "calendar"), true);
+  assert.equal(agendaShown({ agenda: true }, "reminders"), true);
+  assert.equal(agendaShown({}, "calendar"), true);
+  assert.equal(agendaShown({}, "reminders"), true);
+  // Only one set on its own: the other one follows the old value.
+  assert.equal(agendaShown({ agenda: true, calendar: false }, "calendar"), false);
+  assert.equal(agendaShown({ agenda: true, calendar: false }, "reminders"), true);
+  assert.equal(agendaShown({ agenda: false, reminders: true }, "reminders"), true);
+  assert.equal(agendaShown({ agenda: false, reminders: true }, "calendar"), false);
+  // Both set on their own: the old value plays no part any more.
+  assert.equal(agendaShown({ agenda: false, calendar: true, reminders: true }, "calendar"), true);
+  assert.equal(agendaShown({ agenda: false, calendar: true, reminders: true }, "reminders"), true);
 });

@@ -1,10 +1,10 @@
 // Robot vacuum popup: a small floor where the robot drives while it cleans, battery, area and time,
 // suction power, and how worn the filter, brushes, mop and dust bag are.
-import { h, icon } from "./util.js";
+import { h, icon, entityName, fmtState } from "./util.js";
 import { openMoreInfo } from "./domains.js";
 import { openSheet } from "./dialogs.js";
 import { t } from "./i18n.js";
-import { num, live, slotsOf, stat, hint, level, btn, moreButton, fmt } from "./popkit.js";
+import { num, live, slotsOf, stat, hint, level, btn, moreButton, fmt, durationMin } from "./popkit.js";
 
 const SLOTS = [
   ["battery", /_battery_level$/],
@@ -20,6 +20,51 @@ const SLOTS = [
   ["resume", /^button\..*_continue_sweep$/],
   ["dust", /^button\..*_start_dust_arrest$/],
 ];
+
+/**
+ * The same slots by the integration's own keys (A228, #166), so they are found in any language: Home Assistant
+ * names entities after the translated name, so a German Roborock has sensor.*_reinigungsbereich. From the HA
+ * source (roborock/sensor.py, ecovacs/sensor.py). The battery has no key there, it is the battery sensor of the device.
+ */
+const KEYED = {
+  roborock: { status: "status", area: "cleaning_area", time: "cleaning_time" },
+  ecovacs: { area: "stats_area", time: "stats_time", filter: "lifespan_filter", brush: "lifespan_brush", side: "lifespan_side_brush" },
+};
+
+/** The sensors and buttons of a robot's device: { slot: entity_id }, by key first, English endings as before. */
+export function vacuumSlots(hass, dev) {
+  const out = {};
+  for (const e of Object.values(hass.entities || {})) {
+    if (e.device_id !== dev) continue;
+    const keys = KEYED[e.platform];
+    if (!keys) continue;
+    for (const [slot, key] of Object.entries(keys)) if (!out[slot] && e.translation_key === key && e.entity_id.startsWith("sensor.")) out[slot] = e.entity_id;
+    if (!out.battery && e.entity_id.startsWith("sensor.") && hass.states[e.entity_id]?.attributes?.device_class === "battery") out.battery = e.entity_id;
+  }
+  return { ...slotsOf(hass, dev, SLOTS), ...out };
+}
+
+/**
+ * The cleaning choices as chips, one row each, labelled by Home Assistant, in this order per integration. All are
+ * config entities and taken anyway. Checked against the sources:
+ * - Roborock (A238, #145; HA core roborock/select.py): mop intensity (often with an off), mop mode, cleaning mode (B01).
+ * - Dreame (A258; Tasshack/dreame-vacuum, translation_key = the property's name): cleaning mode (sweep, mop, both), water volume.
+ * - Ecovacs (A258; HA core ecovacs/select.py): work mode (vacuum, mop, both), water amount.
+ * Fan speed is not here: the vacuum entity's own fan_speed chips cover it.
+ */
+export const VACUUM_SELECTS = {
+  roborock: ["mop_intensity", "mop_mode", "cleaning_mode"],
+  dreame_vacuum: ["cleaning_mode", "water_volume"],
+  ecovacs: ["work_mode", "water_amount"],
+};
+export const ROBOROCK_SELECTS = VACUUM_SELECTS.roborock;
+export function vacuumSelects(hass, dev) {
+  const ents = Object.values(hass.entities || {}).filter((e) => e.device_id === dev && VACUUM_SELECTS[e.platform] && !e.disabled_by
+    && e.entity_id.startsWith("select.") && VACUUM_SELECTS[e.platform].includes(e.translation_key) && hass.states[e.entity_id]);
+  const platform = ents[0]?.platform;
+  return platform ? VACUUM_SELECTS[platform].map((k) => ents.find((e) => e.platform === platform && e.translation_key === k)?.entity_id).filter(Boolean) : [];
+}
+export const roborockSelects = (hass, dev) => vacuumSelects(hass, dev);
 
 /** The vacuum entity for any entity of a robot vacuum's device. */
 export function vacuumFor(hass, entityId) {
@@ -55,7 +100,7 @@ export function openVacuum(ctx, entityId) {
   if (!st) return;
   const dev = hass.entities?.[entityId]?.device_id;
   const d = hass.devices?.[dev];
-  const s = dev ? slotsOf(hass, dev, SLOTS) : {};
+  const s = dev ? vacuumSlots(hass, dev) : {};
   const name = d?.name_by_user || d?.name || st.attributes.friendly_name;
   const area = ctx.model.areaById.get(ctx.model.areaOf[entityId] || d?.area_id)?.name;
 
@@ -134,7 +179,26 @@ export function openVacuum(ctx, entityId) {
       .then((e) => { areas = cleanAreas(ctx.hass, ctx.hass.states[entityId], e?.options); drawRooms(); })
       .catch(() => {});
   }
-  sheet.body.append(hero, stats, roomBox, fanList.length ? fans : "", wear.length ? wearBox : "", hints, foot);
+  // The cleaning choices (A238, A258): one row of chips per choice, labelled by Home Assistant.
+  const pickRows = (dev ? vacuumSelects(hass, dev) : []).map((id) => {
+    const chips = h("div", { class: "hp-modes hp-pk-chips" });
+    const row = h("div", { class: "hp-vac-pick" }, h("div", { class: "hp-label" }, entityName(hass, id, name)), chips);
+    row.update = (hs) => {
+      const st = hs.states[id];
+      const opts = st?.attributes?.options || [];
+      const sig = `${opts.join("|")}#${st?.state}`;
+      if (row.dataset.sig === sig) return;
+      row.dataset.sig = sig;
+      chips.replaceChildren(...opts.map((o) => {
+        const b = h("button", { class: `hp-chip ${o === st.state ? "active" : ""}` }, fmtState(hs, { ...st, state: o }) || o);
+        b.addEventListener("click", () => ctx.hass.callService("select", "select_option", { entity_id: id, option: o }));
+        return b;
+      }));
+      row.hidden = !opts.length;
+    };
+    return row;
+  });
+  sheet.body.append(hero, stats, roomBox, fanList.length ? fans : "", ...pickRows, wear.length ? wearBox : "", hints, foot);
 
   const update = (hs) => {
     const v = hs.states[entityId];
@@ -146,7 +210,7 @@ export function openVacuum(ctx, entityId) {
     hero.classList.toggle("charging", phase === "dock" && charging);
     status.dataset.phase = phase === "run" ? "run" : phase === "pause" ? "pause" : phase === "error" ? "fail" : phase === "dock" ? "done" : "";
     status.textContent = t({ run: "vac_run", home: "vac_home_state", pause: "vac_pause_state", dock: "vac_dock", idle: "vac_idle", error: "vac_error" }[phase]);
-    const desc = live(hs, s.status) ? hs.formatEntityState?.(hs.states[s.status]) || hs.states[s.status].state : a["vacuum.status_desc"];
+    const desc = live(hs, s.status) ? fmtState(hs, hs.states[s.status]) || hs.states[s.status].state : a["vacuum.status_desc"];
     what.textContent = desc && desc.toLowerCase() !== status.textContent.toLowerCase() ? desc.charAt(0).toUpperCase() + desc.slice(1) : "";
     what.hidden = !what.textContent;
     const b = num(hs, s.battery) ?? a.battery_level;
@@ -155,10 +219,11 @@ export function openVacuum(ctx, entityId) {
     batt.lastChild.textContent = b != null ? `${Math.round(b)} % ${charging ? "· " + t("vac_charging") : ""}` : "";
     const ar = num(hs, s.area) ?? a["vacuum.cleaning_area"] ?? a["vacuum_extend.cleaning_area"];
     sArea.set(ar != null && ar < 1000 ? `${fmt(hs, ar)} m²` : "–");
-    const tm = num(hs, s.time) ?? a["vacuum.cleaning_time"] ?? a["vacuum_extend.cleaning_time"];
+    const tm = durationMin(hs, s.time) ?? a["vacuum.cleaning_time"] ?? a["vacuum_extend.cleaning_time"];
     sTime.set(tm != null && tm < 600 ? `${Math.round(tm)} min` : "–");
     sFan.set(a.fan_speed || "–");
     fanBtns.forEach((fb, i) => fb.classList.toggle("active", fanList[i] === a.fan_speed));
+    for (const r of pickRows) r.update(hs);
     const list = [];
     for (const w of wear) {
       const p = num(hs, s[w.k]);

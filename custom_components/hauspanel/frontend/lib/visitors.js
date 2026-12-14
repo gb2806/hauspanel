@@ -1,9 +1,10 @@
 // "Who was there": the last people, cars and animals the outdoor cameras (Frigate) saw, as pictures with
 // name or number plate when Frigate knows them, filterable, a tap shows the big picture.
-import { h, icon, toggleSwitch } from "./util.js";
+import { h, icon, toggleSwitch, formatDate } from "./util.js";
 import { openSheet } from "./dialogs.js";
 import { t } from "./i18n.js";
 import { clock } from "./popkit.js";
+import { clipSources, cameraClips, clipUrl } from "./clips.js";
 
 const INDOOR = /baby|nursery|kind|technik|wand|tablet|wohn|schlaf|buero|büro|office|flur|hallway|kueche|küche|kitchen/i;
 const OUTSIDE = /outdoor|outside|garten|garden|einfahrt|driveway|drive|terrasse|terrace|patio|hof|yard|au(ß|ss)en|pool|carport|strasse|straße|street|eingang|entrance|front/i;
@@ -48,6 +49,45 @@ export async function loadVisits(hass, { hours = 24, labels = ["person", "car", 
   } catch { return []; }
 }
 
+/**
+ * Frigate's pictures and clips through the signed-in API (A263). The integration's notification proxy
+ * (/api/frigate/<instance>/notifications/<id>/…) answers 403 to everyone once "unauthenticated notification event
+ * proxy" is off, signed in or not. These work with a login: the thumbnail, the snapshot and the recording of the
+ * event's time span (Frigate's own clip adds a few seconds before and after; PAD_S does the same). A running event
+ * has no end yet: up to now. The animated preview only exists behind the proxy.
+ */
+export const PAD_S = 5;
+// A parked car stays an event for hours (no end): the clip is its first two minutes, so a phone isn't sent 70 MB.
+export const CLIP_MAX_S = 120;
+export function frigatePaths(e, now = Date.now() / 1000) {
+  const base = `/api/frigate/${e.instance}`;
+  const end = Math.min(Number.isFinite(e.end_time) ? e.end_time : now, e.start_time + CLIP_MAX_S);
+  return {
+    thumb: `${base}/thumbnail/${e.id}`,
+    snapshot: `${base}/snapshot/${e.id}`,
+    clip: `${base}/recording/${e.camera}/start/${Math.floor(e.start_time - PAD_S)}/end/${Math.ceil(end + PAD_S)}`,
+    preview: `${base}/notifications/${e.id}/event_preview.gif`,
+  };
+}
+const SIGN_S = 3600;
+const signedPaths = new Map();
+/** A path signed by Home Assistant (auth/sign_path), good in an <img> without a header; kept while it is valid. */
+export async function signedPath(hass, path, expires = SIGN_S) {
+  const c = signedPaths.get(path);
+  if (c && c.until > Date.now() + 60000) return c.url;
+  const r = await hass.callWS({ type: "auth/sign_path", path, expires });
+  signedPaths.set(path, { url: r.path, until: Date.now() + expires * 1000 });
+  return r.path;
+}
+/** An <img> whose picture comes signed; nothing is asked unsigned, which the house would count as a failed login. */
+function signedImg(hass, path, attrs = {}) {
+  const img = h("img", { alt: "", ...attrs });
+  signedPath(hass, path).then((u) => { img.src = u; }, () => {});
+  return img;
+}
+// The animated preview is only behind the proxy: after the first refusal it is not asked for again in this visit.
+let previewOff = false;
+
 export const subLabel = (e) => (Array.isArray(e.sub_label) ? e.sub_label[0] : e.sub_label) || e.data?.recognized_license_plate || null;
 
 export function openVisitors(ctx) {
@@ -67,13 +107,12 @@ export function openVisitors(ctx) {
   const sheet = openSheet(ctx, { title: t("vis_title"), subtitle: t("vis_sub"), cls: "appliance visitors" });
   sheet.body.append(chips, big, grid);
 
-  const lang = hass.locale?.language || "de";
   const when = (ts) => {
     const d = new Date(ts * 1000);
-    return new Date().toDateString() === d.toDateString() ? clock(hass, d) : `${d.toLocaleDateString(lang, { weekday: "short" })} ${clock(hass, d)}`;
+    return new Date().toDateString() === d.toDateString() ? clock(hass, d) : `${formatDate(hass, d, { weekday: "short" })} ${clock(hass, d)}`;
   };
   const showBig = (e) => {
-    const img = h("img", { alt: "", src: `/api/frigate/${e.instance}/notifications/${e.id}/snapshot.jpg` });
+    const img = signedImg(hass, frigatePaths(e).snapshot);
     const close = h("button", { class: "hp-round ghost small", "aria-label": t("close") }, icon("mdi:close"));
     close.addEventListener("click", () => { big.hidden = true; big.replaceChildren(); });
     big.replaceChildren(img, h("div", { class: "cap" }, icon(LABEL_IC[e.label] || "mdi:eye"), h("b", {}, subLabel(e) || t(`vis_l_${e.label}`) || e.label), h("small", {}, `${e.camName} · ${when(e.start_time)}`)), close);
@@ -90,7 +129,7 @@ export function openVisitors(ctx) {
     grid.replaceChildren(...list.map((e) => {
       const name = subLabel(e);
       const el = h("button", { class: `hp-vis-item ${e.label} ${name ? "known" : ""}` },
-        h("img", { alt: "", loading: "lazy", src: `/api/frigate/${e.instance}/notifications/${e.id}/thumbnail.jpg` }),
+        signedImg(hass, frigatePaths(e).thumb, { loading: "lazy" }),
         h("span", { class: "tag" }, icon(LABEL_IC[e.label] || "mdi:eye")),
         h("div", { class: "cap" }, h("b", {}, name || t(`vis_l_${e.label}`)), h("small", {}, `${when(e.start_time)} · ${e.camName}`)));
       el.addEventListener("click", () => showBig(e));
@@ -161,30 +200,67 @@ export function recentMotions(ctx, camIds, { limit = 6 } = {}) {
   const pick = h("button", { class: "hp-round ghost small hp-sec-recent-pick", "aria-label": t("sec_recent_cams"), title: t("sec_recent_cams") }, icon("mdi:cctv"));
   const head = h("div", { class: "hp-label hp-ov-label hp-sec-recent-head" }, h("span", {}, t("sec_recent")), pick);
   const box = h("div", { class: "hp-sec-recent-box" }, head, big, grid);
-  const lang = hass.locale?.language || "de";
   const when = (ts) => {
     const d = new Date(ts * 1000);
-    return new Date().toDateString() === d.toDateString() ? clock(hass, d) : `${d.toLocaleDateString(lang, { weekday: "short" })} ${clock(hass, d)}`;
+    return new Date().toDateString() === d.toDateString() ? clock(hass, d) : `${formatDate(hass, d, { weekday: "short" })} ${clock(hass, d)}`;
   };
   const label = (e) => subLabel(e) || t(`vis_l_${e.label}`) || e.label;
   pick.addEventListener("click", () => openMotionCams(ctx, camIds, () => load()));
+  // A clip from a camera's own recordings (A239): its thumbnail, played big from Home Assistant's media source on a tap.
+  const clipItem = (c) => {
+    const camName = hass.states[c.camera]?.attributes?.friendly_name || c.camera;
+    const el = h("button", { class: "hp-vis-item clip own" },
+      c.thumb ? h("img", { alt: "", loading: "lazy", src: c.thumb }) : h("span", { class: "hp-vis-noimg" }, icon("mdi:cctv")),
+      h("span", { class: "tag" }, icon("mdi:filmstrip")),
+      h("div", { class: "cap" }, h("b", {}, t("sec_clip")), h("small", {}, `${c.at ? when(c.at.getTime() / 1000) : c.title} · ${camName}`)));
+    el.addEventListener("click", async () => {
+      big._stop?.();
+      const close = h("button", { class: "hp-round ghost small", "aria-label": t("close") }, icon("mdi:close"));
+      close.addEventListener("click", (ev) => { ev.stopPropagation(); big.hidden = true; big.replaceChildren(); });
+      const media = h("video", { muted: true, playsinline: true, controls: true, autoplay: true, ...(c.thumb ? { poster: c.thumb } : {}) });
+      media.muted = true; media.playsInline = true; media.controls = true; media.setAttribute("playsinline", "");
+      big.replaceChildren(media, h("div", { class: "cap" }, icon("mdi:filmstrip"), h("b", {}, t("sec_clip")), h("small", {}, `${camName} · ${c.at ? when(c.at.getTime() / 1000) : c.title}`)), close);
+      big.hidden = false;
+      big.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      try {
+        const url = await clipUrl(ctx.hass, c.id);
+        if (url && media.isConnected) { media.src = url; media.play?.().catch(() => {}); }
+      } catch {
+        if (media.isConnected) media.replaceWith(h("div", { class: "hp-qempty" }, t("sec_clip_failed")));
+      }
+    });
+    return el;
+  };
   const load = async () => {
-    // Without Frigate there are no movements to show: the part stays away.
-    if (!frigateCams(hass).length) { box.hidden = true; return; }
-    const own = await motionCamPref(hass);
+    // Without Frigate and without clips picked in the settings there are no movements to show: the part stays away.
+    const hasFrigate = frigateCams(hass).length > 0;
+    const hasClips = clipSources(ctx.settings?.s).length > 0;
+    if (!hasFrigate && !hasClips) { box.hidden = true; return; }
+    pick.hidden = !hasFrigate;
+    const own = hasFrigate ? await motionCamPref(hass) : null;
     const only = own ?? camIds;
     big.hidden = true;
     big.replaceChildren();
-    const list = only.length ? await loadVisits(hass, { hours: 72, labels: null, limit, only }) : [];
-    if (!list.length) { grid.replaceChildren(h("div", { class: "hp-qempty" }, t(only.length ? "sec_recent_none" : "sec_recent_no_pick"))); return; }
-    grid.replaceChildren(...list.slice(0, limit).map((e) => {
+    const [list, clips] = await Promise.all([
+      hasFrigate && only.length ? loadVisits(hass, { hours: 72, labels: null, limit, only }) : [],
+      hasClips ? cameraClips(hass, ctx.settings.s, { limit }).catch(() => []) : [],
+    ]);
+    // Frigate and the clips together, by time (A239); Frigate's filters only ever applied to Frigate.
+    const merged = [...list.map((e) => ({ ts: e.start_time, e })), ...clips.map((c) => ({ ts: c.at ? c.at.getTime() / 1000 : 0, c }))]
+      .sort((a, b) => b.ts - a.ts).slice(0, limit);
+    if (!merged.length) { grid.replaceChildren(h("div", { class: "hp-qempty" }, t(hasClips || only.length ? "sec_recent_none" : "sec_recent_no_pick"))); return; }
+    grid.replaceChildren(...merged.map(({ e, c }) => (c ? clipItem(c) : frigateItem(e))));
+  };
+  const frigateItem = (e) => {
+    {
       // Like Frigate: the short animated preview in the grid (the still picture until it has loaded or if there is none).
-      const base = `/api/frigate/${e.instance}/notifications/${e.id}`;
-      const img = h("img", { alt: "", loading: "lazy", src: `${base}/thumbnail.jpg` });
+      const fp = frigatePaths(e);
+      const img = signedImg(hass, fp.thumb, { loading: "lazy" });
       if (e.has_clip) {
         const gif = new Image();
         gif.onload = () => { img.src = gif.src; };
-        gif.src = `${base}/event_preview.gif`;
+        gif.onerror = () => { previewOff = true; };
+        if (!previewOff) gif.src = fp.preview;
       }
       const el = h("button", { class: `hp-vis-item ${e.label} ${subLabel(e) ? "known" : ""} ${e.has_clip ? "clip" : ""}` },
         img,
@@ -204,11 +280,13 @@ export function recentMotions(ctx, camIds, { limit = 6 } = {}) {
         let media;
         let wait = null;
         if (e.has_clip) {
-          media = h("video", { poster: `${base}/snapshot.jpg`, muted: true, playsinline: true, controls: true, loop: true, preload: "auto" });
+          media = h("video", { muted: true, playsinline: true, controls: true, loop: true, preload: "auto" });
+          signedPath(ctx.hass, fp.snapshot).then((u) => { media.poster = u; }, () => {});
           media.muted = true; media.playsInline = true; media.loop = true; media.controls = true; media.setAttribute("playsinline", "");
           wait = h("span", { class: "hp-vis-wait" }, icon("mdi:loading", "hp-keep-anim"));
           big.classList.add("loading");
-          fetch(`${base}/clip.mp4`).then((r) => (r.ok ? r.blob() : Promise.reject(r.status))).then((b) => {
+          // The recording of the event's span, signed in (A263), loaded in full and played from memory as before.
+          ctx.hass.fetchWithAuth(fp.clip).then((r) => (r.ok ? r.blob() : Promise.reject(r.status))).then((b) => {
             if (!media.isConnected) return;
             stop();
             blobUrl = URL.createObjectURL(b.type ? b : new Blob([b], { type: "video/mp4" }));
@@ -216,9 +294,9 @@ export function recentMotions(ctx, camIds, { limit = 6 } = {}) {
             media.play?.().catch(() => {});
           }).catch(() => {
             // No clip yet (the event may still be running): the snapshot instead.
-            if (media.isConnected) media.replaceWith(h("img", { alt: "", src: `${base}/snapshot.jpg` }));
+            if (media.isConnected) media.replaceWith(signedImg(ctx.hass, fp.snapshot));
           }).finally(() => { big.classList.remove("loading"); wait.remove(); });
-        } else media = h("img", { alt: "", src: `${base}/snapshot.jpg` });
+        } else media = signedImg(ctx.hass, fp.snapshot);
         // Full screen: the iPhone only lets the video itself go full screen; elsewhere the whole picture with its caption.
         const full = h("button", { class: "hp-round ghost small full", "aria-label": t("fullscreen"), title: t("fullscreen") }, icon("mdi:fullscreen"));
         // A still picture on an iPhone can't go full screen at all: no button then.
@@ -236,7 +314,7 @@ export function recentMotions(ctx, camIds, { limit = 6 } = {}) {
         big.scrollIntoView({ block: "nearest", behavior: "smooth" });
       });
       return el;
-    }));
+    }
   };
   load();
   return box;
